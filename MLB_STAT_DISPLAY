@@ -1,0 +1,123 @@
+library(shiny)
+library(reactable)
+library(dplyr)
+library(scales)
+
+# Load your datasets
+MLB_batting <- readr::read_csv("https://raw.githubusercontent.com/YvonneYang826/MLB_Shiny_App/refs/heads/main/MLB_batting.csv")
+MLB_pitching <- readr::read_csv("https://raw.githubusercontent.com/YvonneYang826/MLB_Shiny_App/refs/heads/main/MLB_pitching.csv")
+
+# Tooltips 
+metric_tooltips <- list(
+  War = "Wins Above Replacement: measures overall contribution",
+  Ops = "On-base Plus Slugging: hitting productivity",
+  Opsadjusted = "OPS adjusted for league/park effects",
+  Era = "Earned Run Average: runs allowed per 9 innings",
+  Eradjusted = "ERA adjusted for league/park effects",
+  `Strikeout To Walk Ratio` = "Strikeout to Walk Ratio"
+)
+
+# Centered title UI
+ui <- fluidPage(
+  tags$div(
+    style = "text-align:center; margin-top:20px; margin-bottom:20px;",
+    tags$h1("MLB Stats Viewer", style = "font-weight:bold; color:#2c3e50;")
+  ),
+  
+  sidebarLayout(
+    sidebarPanel(
+      width = 3,
+      radioButtons("table_type", "Choose Table Type:", choices = c("Batters", "Pitchers"), selected = "Batters"),
+      selectInput("team", "Select Team(s):",
+                  choices = sort(unique(c(MLB_batting$TEAM, MLB_pitching$TEAM))),
+                  multiple = TRUE),
+      selectInput("player", "Select Player(s):",
+                  choices = sort(unique(c(MLB_batting$PLAYER_NAME, MLB_pitching$PLAYER_NAME))),
+                  multiple = TRUE)
+    ),
+    
+    mainPanel(
+      width = 9,
+      reactableOutput("mlb_table")
+    )
+  )
+)
+
+server <- function(input, output, session) {
+  
+  filtered_table <- reactive({
+    if(input$table_type == "Batters") {
+      vars <- c("WAR","OPS","OPS_ADJUSTED")
+      df <- MLB_batting %>%
+        filter((TEAM %in% input$team | is.null(input$team)),
+               (PLAYER_NAME %in% input$player | is.null(input$player))) %>%
+        select(PLAYER_NAME, TEAM, YEAR, all_of(vars))
+    } else {
+      vars <- c("WAR","ERA","ERA_ADJUSTED","STRIKEOUT_TO_WALK_RATIO")
+      df <- MLB_pitching %>%
+        filter((TEAM %in% input$team | is.null(input$team)),
+               (PLAYER_NAME %in% input$player | is.null(input$player))) %>%
+        select(PLAYER_NAME, TEAM, YEAR, all_of(vars))
+    }
+    
+    # Ensure numeric
+    num_cols <- vars
+    df[num_cols] <- lapply(df[num_cols], function(x) as.numeric(as.character(x)))
+    
+    df
+  })
+  
+  output$mlb_table <- renderReactable({
+    df <- filtered_table()
+    
+    num_cols <- names(df)[sapply(df, is.numeric)]
+    
+    col_defs <- lapply(names(df), function(col) {
+      if(col %in% num_cols) {
+        colDef(
+          cell = function(value) {
+            # Gradient colors
+            min_val <- min(df[[col]], na.rm = TRUE)
+            max_val <- max(df[[col]], na.rm = TRUE)
+            
+            # Special for WAR: white → green/red
+            if(col == "WAR") {
+              bg <- if(value >= 0) scales::col_numeric(c("white", "#006400"), domain = c(0, max_val))(value)
+              else scales::col_numeric(c("white", "#8B0000"), domain = c(min_val, 0))(value)
+            } else {
+              bg <- scales::col_numeric(c("white", "#2c7bb6"), domain = c(min_val, max_val))(value)
+            }
+            
+            # Inline bar chart
+            width_pct <- if(max_val != 0) abs(value)/max_val * 100 else 0
+            
+            htmltools::tags$div(
+              title = if(col %in% names(metric_tooltips)) metric_tooltips[[col]] else "",
+              style = paste0("background:", bg, ";color:black;padding:4px;position:relative;"),
+              htmltools::tags$div(
+                style = paste0("background:rgba(0,0,0,0.2);height:100%;width:", width_pct,"%;position:absolute;top:0;left:0;")
+              ),
+              value
+            )
+          }
+        )
+      } else {
+        colDef()
+      }
+    }) %>% setNames(names(df))
+    
+    reactable(
+      df,
+      columns = col_defs,
+      sortable = TRUE,
+      filterable = TRUE,
+      highlight = TRUE,
+      bordered = TRUE,
+      striped = TRUE,
+      defaultPageSize = 15,
+      defaultColDef = colDef(minWidth = 120, align = "center", headerStyle = list(fontWeight="bold"))
+    )
+  })
+}
+
+shinyApp(ui, server)
